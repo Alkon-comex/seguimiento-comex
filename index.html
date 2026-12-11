@@ -158,6 +158,9 @@
   .cont-block-head{display:flex; flex-wrap:wrap; gap:4px 18px; align-items:baseline; margin-bottom:8px;}
   .cont-block-head .cont-nro-title{font-weight:700; color:var(--brand-navy); font-size:14px;}
   .cont-block-head .cont-meta{font-size:11.5px; color:var(--text-secondary);}
+  .cont-block-head.cont-desp{margin-top:-4px; flex-direction:column; gap:2px;}
+  .cont-desp-grp{display:flex; flex-wrap:wrap; gap:2px 18px;}
+  .cont-block-head.cont-desp .cont-meta b{color:var(--text-primary); font-weight:600;}
   .cont-items{width:100%; border-collapse:collapse; font-size:12px;}
   .cont-items th{text-align:left; color:var(--muted); font-weight:600; padding:3px 10px 5px 0; border-bottom:1px solid var(--grid);}
   .cont-items td{padding:4px 10px 4px 0; border-bottom:1px solid #f0f0ee; text-align:left;}
@@ -315,7 +318,9 @@ const STATE_DEFS = [
 ];
 const MESES = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
 const COUNTRIES = [
-  {code:'AR', name:'Argentina', flag:'🇦🇷', sheetId:'1Uv_dFJEiyKUqN5J38mgrHAWF8M3j_RJYBWHvr8z5Np4', sheetName:'STATUS COMEX', fechaDepositoCol:'INGRESO DEPOSITO', ready:true},
+  // Argentina se divide por CONSIGNEE (AMI / HIDROAL); el popup de contenedor muestra ambas empresas
+  {code:'AR_AMI', name:'Argentina · AMI', consignee:'AMI', flag:'🇦🇷', sheetId:'1Uv_dFJEiyKUqN5J38mgrHAWF8M3j_RJYBWHvr8z5Np4', sheetName:'STATUS COMEX', fechaDepositoCol:'INGRESO DEPOSITO', ready:true},
+  {code:'AR_HID', name:'Argentina · Hidroal', consignee:'HIDROAL', flag:'🇦🇷', sheetId:'1Uv_dFJEiyKUqN5J38mgrHAWF8M3j_RJYBWHvr8z5Np4', sheetName:'STATUS COMEX', fechaDepositoCol:'INGRESO DEPOSITO', ready:true},
   {code:'CL', name:'Chile', flag:'🇨🇱', sheetId:'1ELfFcCmz7xlDYC8E71ybNrjs_zvlLafxfCDsRzlxwbw', sheetGid:'44719060', fechaDepositoCol:'LIBERACION DE LOTE / DEPO', ready:true},
   {code:'UY', name:'Uruguay', flag:'🇺🇾', sheetId:'18fHPhli2v4MOB3DMVMY1BY7pSmBjlZRliQvvkv18vCg', sheetGid:'399342286', fechaDepositoCol:'ENTREGA DEPOSITO', ready:true},
   {code:'CO', name:'Colombia', flag:'🇨🇴', sheetId:'1QyQK6_9itUUqoghg7DvqHnPT3SpILlNaolSHzQO8f0o', sheetGid:'0', fechaDepositoCol:'INGRESO DEPOSITO', ready:true}
@@ -375,6 +380,15 @@ function deriveDateFields(fecha){
   return {isoYear, week, weekKey, weekLabel, monthKey, monthLabel};
 }
 
+// Fecha de oficialización (FECHA DESPACHO) → texto dd/mm/aaaa (texto para que sobreviva al cache local)
+function fmtOficDate(v){
+  if(typeof v!=='string') return '';
+  const m = v.match(/^Date\((\d+),(\d+),(\d+)/);
+  const p2 = n=>String(n).padStart(2,'0');
+  if(m) return p2(+m[3])+'/'+p2(+m[2]+1)+'/'+m[1];
+  const s = v.trim();
+  return /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(s) ? s : '';
+}
 function parseGvizTable(headerTable, dataTable, filename, opts){
   opts = opts || {};
   const fechaCol = opts.fechaDepositoCol || 'INGRESO DEPOSITO';
@@ -392,6 +406,7 @@ function parseGvizTable(headerTable, dataTable, filename, opts){
     const alt = exact ? [exact] : Object.keys(cols).filter(k=>k.includes(fechaCol));
     if(alt.length===1) cols[fechaCol] = cols[alt[0]];
   }
+  const gofKey = Object.keys(cols).find(k=>k.includes('SALIDA DE PUERTO'));
   const requiredHeaders = NEEDED_HEADERS.concat([fechaCol]);
   const missing = requiredHeaders.filter(h=>!(h in cols));
   if(missing.length) throw new Error("No se encontraron estas columnas en Google Sheets: "+missing.join(", "));
@@ -440,6 +455,9 @@ function parseGvizTable(headerTable, dataTable, filename, opts){
       fob: num(get("FOB SUPPLIER")),
       fecha,
       ...deriveDateFields(fecha),
+      consignee: ("CONSIGNEE" in cols) ? txt(get("CONSIGNEE"), "").toUpperCase() : "",
+      etd: fmtOficDate(get("ETD")),
+      eta: fmtOficDate(get("ETA")),
       nroContenedor: txt(get("NRO CONTENEDOR"), ""),
       tipoContenedor: txt(get("TIPO CONTENEDOR"), ""),
       forwarder: txt(get("FORWARDER"), ""),
@@ -448,7 +466,10 @@ function parseGvizTable(headerTable, dataTable, filename, opts){
       cajas: num(get("CAJAS")),
       cantPallets: num(get("CANT PALLETS")),
       cantidadContenedor: num(get("CANTIDAD CONTENEDOR")),
-      operador: txt(get("OPERADOR"), "")
+      operador: txt(get("OPERADOR"), ""),
+      despacho: txt(get("DESPACHO"), ""),
+      fechaDespacho: fmtOficDate(get("FECHA DESPACHO")),
+      gof: gofKey ? fmtOficDate(get(gofKey)) : ''
     });
   }
   return {
@@ -457,24 +478,24 @@ function parseGvizTable(headerTable, dataTable, filename, opts){
   };
 }
 
+// Cada pedido usa su propio callback (tqx responseHandler) → pedidos simultáneos no se pisan.
+let GVIZ_SEQ = 0;
 function loadGvizJsonp(url){
   return new Promise((resolve, reject)=>{
-    window.google = window.google || {};
-    window.google.visualization = window.google.visualization || {};
-    window.google.visualization.Query = window.google.visualization.Query || {};
-    const prevSetResponse = window.google.visualization.Query.setResponse;
+    const cb = '__gviz_cb_'+(++GVIZ_SEQ)+'_'+Date.now();
     let done = false;
-    const cleanup = ()=>{ window.google.visualization.Query.setResponse = prevSetResponse; script.remove(); };
-    window.google.visualization.Query.setResponse = function(data){
+    const script = document.createElement('script');
+    const cleanup = ()=>{ try{ delete window[cb]; }catch(e){ window[cb] = undefined; } script.remove(); };
+    window[cb] = function(data){
+      if(done) return;
       done = true; cleanup();
-      if(data.status !== 'ok') reject(new Error('Google Sheets devolvió un error: '+(data.errors&&data.errors[0]&&data.errors[0].detailed_message||data.status)));
+      if(!data || data.status !== 'ok') reject(new Error('Google Sheets devolvió un error: '+(data&&data.errors&&data.errors[0]&&data.errors[0].detailed_message||(data&&data.status)||'respuesta vacía')));
       else resolve(data);
     };
-    const script = document.createElement('script');
-    script.src = url;
-    script.onerror = ()=>{ if(!done){ cleanup(); reject(new Error('No se pudo conectar con Google Sheets.')); } };
+    script.src = url.replace('tqx=out:json', 'tqx=out:json;responseHandler:'+cb);
+    script.onerror = ()=>{ if(!done){ done = true; cleanup(); reject(new Error('No se pudo conectar con Google Sheets.')); } };
     document.head.appendChild(script);
-    setTimeout(()=>{ if(!done){ cleanup(); reject(new Error('Tiempo de espera agotado conectando con Google Sheets.')); } }, 20000);
+    setTimeout(()=>{ if(!done){ done = true; window[cb] = function(){}; script.remove(); reject(new Error('Tiempo de espera agotado conectando con Google Sheets (90 s).')); } }, 90000);
   });
 }
 
@@ -1075,7 +1096,14 @@ function groupContainers(filtered){
     g.cantidadContenedor = Math.max(g.cantidadContenedor, r.cantidadContenedor||0);
     if(r.forwarder && !g.forwarder) g.forwarder = r.forwarder;
     if(r.tipoContenedor) g.tipos.push(r.tipoContenedor.trim());
-    g.items.push({producto:r.producto, modelo:r.modelo, cantidad:r.cantidad, estado:r.estado, fob:r.fob, weekKey:r.weekKey});
+    if(r.despacho){
+      g.despachos = g.despachos || new Map();
+      const cur = g.despachos.get(r.despacho) || {fecha:'', gof:''};
+      if(!cur.fecha) cur.fecha = r.fechaDespacho||'';
+      if(!cur.gof) cur.gof = r.gof||'';
+      g.despachos.set(r.despacho, cur);
+    }
+    g.items.push({producto:r.producto, modelo:r.modelo, cantidad:r.cantidad, estado:r.estado, fob:r.fob, consignee:r.consignee||'', etd:r.etd||'', eta:r.eta||'', fecha:r.fecha, weekKey:r.weekKey, despacho:r.despacho||'', gof:r.gof||''});
   });
   const groups = [...map.values()];
   groups.forEach(g=>{
@@ -1135,11 +1163,33 @@ function buildContainerBlock(key, g, highlightFn){
       head.appendChild(m);
     });
   }
-  block.appendChild(head);
+  if(g.despachos && g.despachos.size){
+    const dl = document.createElement('div'); dl.className = 'cont-block-head cont-desp';
+    g.despachos.forEach((info, nroDesp)=>{
+      const grp = document.createElement('span'); grp.className = 'cont-desp-grp';
+      [['Despacho', nroDesp], ['F. oficialización', info.fecha||'—'], ['GOF / retiro terminal', info.gof||'—']].forEach(([lbl,val])=>{
+        const s = document.createElement('span'); s.className = 'cont-meta'; s.innerHTML = lbl+': <b></b>'; s.querySelector('b').textContent = val; grp.appendChild(s);
+      });
+      dl.appendChild(grp);
+    });
+    block.appendChild(head);
+    block.appendChild(dl);
+  } else {
+    block.appendChild(head);
+  }
 
   const itemsTable = document.createElement('table'); itemsTable.className = 'cont-items';
   const ith = document.createElement('tr');
-  ['','Producto','Modelo','Cantidad','FOB Supplier','Estado'].forEach(h=>{ const th=document.createElement('th'); th.textContent=h; ith.appendChild(th); });
+  const multiDesp = !!(g.despachos && g.despachos.size>1);
+  const consSet = [...new Set(g.items.map(it=>it.consignee).filter(Boolean))].sort();
+  const multiCons = consSet.length > 1;
+  if(multiCons){
+    const note = document.createElement('div');
+    note.style.cssText = 'background:#eef2fb; color:#1f3a6e; border-radius:6px; padding:5px 10px; margin-bottom:8px; font-size:12.5px; font-weight:600;';
+    note.textContent = 'Contenedor compartido: '+consSet.join(' + ');
+    block.appendChild(note);
+  }
+  ['','Producto','Modelo','Cantidad','FOB Supplier','Estado','ETD','ETA','Ingreso depósito'].concat(multiCons?['Consignee']:[]).concat(multiDesp?['Despacho']:[]).forEach(h=>{ const th=document.createElement('th'); th.textContent=h; ith.appendChild(th); });
   itemsTable.appendChild(ith);
   let totalCant = 0, totalFob = 0;
   g.items.forEach(it=>{
@@ -1155,6 +1205,9 @@ function buildContainerBlock(key, g, highlightFn){
     const tdC = document.createElement('td'); tdC.className='num'; tdC.textContent = fmtInt(it.cantidad); itr.appendChild(tdC);
     const tdF = document.createElement('td'); tdF.className='num'; tdF.textContent = fmtUsd(it.fob); itr.appendChild(tdF);
     const tdE = document.createElement('td'); tdE.textContent = stDef ? stDef.label : it.estado; itr.appendChild(tdE);
+    [it.etd||'—', it.eta||'—', it.fecha ? fmtDateFull(it.fecha) : '—'].forEach(v=>{ const td=document.createElement('td'); td.textContent=v; td.style.whiteSpace='nowrap'; itr.appendChild(td); });
+    if(multiCons){ const tdK = document.createElement('td'); tdK.textContent = it.consignee||'—'; tdK.style.fontWeight = '600'; itr.appendChild(tdK); }
+    if(multiDesp){ const tdD = document.createElement('td'); tdD.textContent = it.despacho||'—'; tdD.style.whiteSpace = 'nowrap'; itr.appendChild(tdD); }
     itemsTable.appendChild(itr);
   });
   const tfoot = document.createElement('tfoot');
@@ -1163,6 +1216,9 @@ function buildContainerBlock(key, g, highlightFn){
   const tdTC = document.createElement('td'); tdTC.className='num'; tdTC.textContent = fmtInt(totalCant); tfr.appendChild(tdTC);
   const tdTF = document.createElement('td'); tdTF.className='num'; tdTF.textContent = fmtUsd(totalFob); tfr.appendChild(tdTF);
   const tdBlank2 = document.createElement('td'); tfr.appendChild(tdBlank2);
+  for(let k=0;k<3;k++) tfr.appendChild(document.createElement('td'));
+  if(multiCons) tfr.appendChild(document.createElement('td'));
+  if(multiDesp) tfr.appendChild(document.createElement('td'));
   tfoot.appendChild(tfr);
   itemsTable.appendChild(tfoot);
 
@@ -1189,11 +1245,13 @@ function openContainerModal(producto, modelo, weekKey, filtered){
     return;
   }
 
-  const allGroups = groupContainers(filtered);
+  // contenedor completo: incluye mercadería del otro consignee (AR)
+  const allGroups = groupContainers(ALL_ROWS);
+  const cc = currentCountry();
   keys.forEach(key=>{
     const g = allGroups.find(x=>x.key===key);
     if(!g) return;
-    const block = buildContainerBlock(key, g, it=>it.producto===producto && it.modelo===modelo && (it.weekKey||null)===weekKey);
+    const block = buildContainerBlock(key, g, it=>it.producto===producto && it.modelo===modelo && (it.weekKey||null)===weekKey && (!cc || !cc.consignee || it.consignee===cc.consignee));
     body.appendChild(block);
   });
 
@@ -1240,8 +1298,11 @@ function showDashboard(){
   document.getElementById('dashboard').style.display = 'block';
 }
 
+let ALL_ROWS = [];   // todas las filas del país (ambos consignee en AR) → popup de contenedor
 function loadIntoState(rows, meta){
-  ROWS = rows;
+  ALL_ROWS = rows;
+  const cc = currentCountry();
+  ROWS = (cc && cc.consignee) ? rows.filter(r=>r.consignee===cc.consignee) : rows;
   META = meta;
   FILTER_OPTIONS = buildFilterOptions(ROWS);
   filters = resetFiltersToAll(FILTER_OPTIONS);
@@ -1251,14 +1312,14 @@ function loadIntoState(rows, meta){
   const d = meta.loadedAt;
   const ts = d.toLocaleDateString('es-AR')+' '+d.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'});
   document.getElementById('loadStatus').textContent = meta.filename+' · '+ts;
-  document.getElementById('footNote').textContent = 'Fuente: hoja "'+meta.sheetName+'" · '+meta.pipelineRows+' de '+meta.totalSheetRows+' filas totales en estado seguimiento (Fiscal / Oficializado / Arribado / On Sea / Booking / Coordinando) · Ultima carga: '+ts;
+  document.getElementById('footNote').textContent = 'Fuente: hoja "'+meta.sheetName+'"'+((cc && cc.consignee) ? ' · consignee '+cc.consignee : '')+' · '+ROWS.length+' de '+meta.totalSheetRows+' filas totales en estado seguimiento (Fiscal / Oficializado / Arribado / On Sea / Booking / Coordinando) · Ultima carga: '+ts;
   showDashboard();
 }
 
 function persist(){
   if(!CURRENT_COUNTRY) return;
   try{
-    localStorage.setItem(lsKey(CURRENT_COUNTRY), JSON.stringify({rows:ROWS, meta:{...META, loadedAt:META.loadedAt.toISOString()}}));
+    localStorage.setItem(lsKey(CURRENT_COUNTRY), JSON.stringify({rows:ALL_ROWS, meta:{...META, loadedAt:META.loadedAt.toISOString()}}));
   }catch(e){ console.warn('No se pudo guardar cache local', e); }
 }
 
@@ -1275,10 +1336,10 @@ function tryRestore(){
   }catch(e){ console.warn('No se pudo restaurar cache local', e); return false; }
 }
 
-function showUpdateWarning(){
+function showUpdateWarning(reason){
   const d = META && META.loadedAt;
   const ts = d ? (d.toLocaleDateString('es-AR')+' '+d.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'})) : 'desconocida';
-  document.getElementById('updateWarningText').textContent = 'No se pudo actualizar en este momento. Mostrando datos de las '+ts+'.';
+  document.getElementById('updateWarningText').textContent = 'No se pudo actualizar en este momento. Mostrando datos de las '+ts+'.'+(reason ? ' Motivo: '+reason : '');
   document.getElementById('updateWarning').style.display = 'flex';
 }
 function hideUpdateWarning(){
@@ -1291,7 +1352,9 @@ async function fetchFromGoogleSheets(opts){
   if(!country) return;
   const silent = opts && opts.silent;
   const btn = document.getElementById('btnLoad');
-  const prevLabel = btn.textContent;
+  const prevLabel = 'Actualizar datos';
+  const seq = ++FETCH_SEQ;   // sólo la última carga pedida aplica sus datos
+  const stale = ()=> seq !== FETCH_SEQ || currentCountry() !== country;
   if(!silent){ btn.disabled = true; btn.textContent = 'Actualizando...'; }
   try{
     const sheetParam = country.sheetGid ? ('gid='+country.sheetGid) : ('sheet='+encodeURIComponent(country.sheetName));
@@ -1299,6 +1362,7 @@ async function fetchFromGoogleSheets(opts){
     const ts = Date.now();
     const headerData = await loadGvizJsonp(base+'&range=A2:ZZ2&_='+ts);
     const bodyData = await loadGvizJsonp(base+'&range=A3:ZZ200000&_='+(ts+1));
+    if(stale()) return;
     const {rows, meta} = parseGvizTable(headerData.table, bodyData.table, 'Google Sheets (en vivo)', {
       fechaDepositoCol: country.fechaDepositoCol,
       sheetLabel: country.sheetName || ('hoja gid '+country.sheetGid)
@@ -1310,18 +1374,21 @@ async function fetchFromGoogleSheets(opts){
     LAST_CHANGES = computeDateChanges(prevRows, rows);
     renderAll();
   }catch(err){
+    if(stale()) return;
+    console.warn('Error actualizando desde Google Sheets', err);
     if(ROWS.length){
-      showUpdateWarning();
+      showUpdateWarning(err.message);
     } else if(tryRestore()){
-      showUpdateWarning();
+      showUpdateWarning(err.message);
     } else {
       document.getElementById('emptyStateMsg').textContent = 'No se pudo cargar desde Google Sheets: '+err.message;
       document.getElementById('emptyState').style.display = 'block';
     }
   } finally {
-    if(!silent){ btn.disabled = false; btn.textContent = prevLabel; }
+    if(seq === FETCH_SEQ){ btn.disabled = false; btn.textContent = prevLabel; }
   }
 }
+let FETCH_SEQ = 0;
 
 function renderCountryTabs(){
   const bar = document.getElementById('countryTabs');
