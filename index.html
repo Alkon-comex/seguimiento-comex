@@ -738,6 +738,11 @@ function escHtml(s){
   return String(s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 }
 
+// total de unidades del mes = suma de sus semanas (respeta filtros / solapa)
+function monthUnits(filtered, weeks){
+  const set = new Set(weeks);
+  return filtered.reduce((s,r)=> s + (r.weekKey && set.has(r.weekKey) ? r.cantidad : 0), 0);
+}
 function exportToExcel(filtered){
   const weekMap = new Map();
   filtered.forEach(r=>{ if(r.weekKey && !weekMap.has(r.weekKey)) weekMap.set(r.weekKey, {label:r.weekLabel, monthKey:r.monthKey, monthLabel:r.monthLabel}); });
@@ -763,7 +768,7 @@ function exportToExcel(filtered){
 
   let html = '<table border="1"><thead><tr><th>Producto</th><th>Modelo</th>';
   if(hasFiscalCol) html += '<th>Fiscal</th>';
-  monthGroups.forEach(m=>{ html += '<th colspan="'+m.weeks.length+'">'+escHtml(m.monthLabel)+'</th>'; });
+  monthGroups.forEach(m=>{ html += '<th colspan="'+m.weeks.length+'">'+escHtml(m.monthLabel+' · '+fmtInt(monthUnits(filtered, m.weeks))+' u')+'</th>'; });
   html += '<th>Total</th></tr><tr><th></th><th></th>';
   if(hasFiscalCol) html += '<th></th>';
   weekKeys.forEach(wk=>{ html += '<th>'+escHtml(weekMap.get(wk).label)+'</th>'; });
@@ -819,7 +824,7 @@ function renderTable(filtered){
   let fiscalTh, totalThTop;
   if(hasFiscalCol){ fiscalTh = document.createElement('th'); fiscalTh.rowSpan=2; fiscalTh.textContent='Fiscal'; monthRow.appendChild(fiscalTh); }
   monthGroups.forEach(g=>{
-    const th = document.createElement('th'); th.colSpan = g.weeks.length; th.textContent = g.monthLabel || '—';
+    const th = document.createElement('th'); th.colSpan = g.weeks.length; th.textContent = (g.monthLabel || '—')+' · '+fmtInt(monthUnits(filtered, g.weeks))+' u';
     monthRow.appendChild(th);
   });
   totalThTop = document.createElement('th'); totalThTop.className='total'; totalThTop.rowSpan=2; totalThTop.textContent='Total';
@@ -1115,6 +1120,7 @@ function groupContainers(filtered){
 
 function fmtNum1(n){ return n.toLocaleString('es-AR',{minimumFractionDigits:0,maximumFractionDigits:1}); }
 
+function uniqVals(arr){ const u=[...new Set(arr.filter(Boolean))]; return u.length ? u.join(' / ') : '—'; }
 function buildContainerBlock(key, g, highlightFn){
   const block = document.createElement('div'); block.className = 'cont-block';
 
@@ -1163,6 +1169,10 @@ function buildContainerBlock(key, g, highlightFn){
       head.appendChild(m);
     });
   }
+  // fechas generales del contenedor (si difieren entre ítems se listan todas)
+  [['ETD', uniqVals(g.items.map(it=>it.etd))], ['ETA', uniqVals(g.items.map(it=>it.eta))], ['Ingreso depósito', uniqVals(g.items.map(it=>it.fecha ? fmtDateFull(it.fecha) : ''))]].forEach(([lbl,val])=>{
+    const s = document.createElement('span'); s.className = 'cont-meta'; s.innerHTML = lbl+': <b></b>'; s.querySelector('b').textContent = val; s.querySelector('b').style.color = 'var(--text-primary)'; head.appendChild(s);
+  });
   if(g.despachos && g.despachos.size){
     const dl = document.createElement('div'); dl.className = 'cont-block-head cont-desp';
     g.despachos.forEach((info, nroDesp)=>{
@@ -1189,7 +1199,7 @@ function buildContainerBlock(key, g, highlightFn){
     note.textContent = 'Contenedor compartido: '+consSet.join(' + ');
     block.appendChild(note);
   }
-  ['','Producto','Modelo','Cantidad','FOB Supplier','Estado','ETD','ETA','Ingreso depósito'].concat(multiCons?['Consignee']:[]).concat(multiDesp?['Despacho']:[]).forEach(h=>{ const th=document.createElement('th'); th.textContent=h; ith.appendChild(th); });
+  ['','Producto','Modelo','Cantidad','FOB Supplier','Estado'].concat(multiCons?['Consignee']:[]).concat(multiDesp?['Despacho']:[]).forEach(h=>{ const th=document.createElement('th'); th.textContent=h; ith.appendChild(th); });
   itemsTable.appendChild(ith);
   let totalCant = 0, totalFob = 0;
   g.items.forEach(it=>{
@@ -1205,7 +1215,6 @@ function buildContainerBlock(key, g, highlightFn){
     const tdC = document.createElement('td'); tdC.className='num'; tdC.textContent = fmtInt(it.cantidad); itr.appendChild(tdC);
     const tdF = document.createElement('td'); tdF.className='num'; tdF.textContent = fmtUsd(it.fob); itr.appendChild(tdF);
     const tdE = document.createElement('td'); tdE.textContent = stDef ? stDef.label : it.estado; itr.appendChild(tdE);
-    [it.etd||'—', it.eta||'—', it.fecha ? fmtDateFull(it.fecha) : '—'].forEach(v=>{ const td=document.createElement('td'); td.textContent=v; td.style.whiteSpace='nowrap'; itr.appendChild(td); });
     if(multiCons){ const tdK = document.createElement('td'); tdK.textContent = it.consignee||'—'; tdK.style.fontWeight = '600'; itr.appendChild(tdK); }
     if(multiDesp){ const tdD = document.createElement('td'); tdD.textContent = it.despacho||'—'; tdD.style.whiteSpace = 'nowrap'; itr.appendChild(tdD); }
     itemsTable.appendChild(itr);
@@ -1216,7 +1225,6 @@ function buildContainerBlock(key, g, highlightFn){
   const tdTC = document.createElement('td'); tdTC.className='num'; tdTC.textContent = fmtInt(totalCant); tfr.appendChild(tdTC);
   const tdTF = document.createElement('td'); tdTF.className='num'; tdTF.textContent = fmtUsd(totalFob); tfr.appendChild(tdTF);
   const tdBlank2 = document.createElement('td'); tfr.appendChild(tdBlank2);
-  for(let k=0;k<3;k++) tfr.appendChild(document.createElement('td'));
   if(multiCons) tfr.appendChild(document.createElement('td'));
   if(multiDesp) tfr.appendChild(document.createElement('td'));
   tfoot.appendChild(tfr);
