@@ -456,6 +456,8 @@ function parseGvizTable(headerTable, dataTable, filename, opts){
       fecha,
       ...deriveDateFields(fecha),
       consignee: ("CONSIGNEE" in cols) ? txt(get("CONSIGNEE"), "").toUpperCase() : "",
+      cpr: fmtOficDate(get("CPR")) || txt(get("CPR"), ""),   // CPR solo existe en AR; puede decir "No encontrado"
+      etdOrig: fmtOficDate(get("ETD ORIGINAL")),   // solo AR
       etd: fmtOficDate(get("ETD")),
       eta: fmtOficDate(get("ETA")),
       nroContenedor: txt(get("NRO CONTENEDOR"), ""),
@@ -1108,7 +1110,7 @@ function groupContainers(filtered){
       if(!cur.gof) cur.gof = r.gof||'';
       g.despachos.set(r.despacho, cur);
     }
-    g.items.push({producto:r.producto, modelo:r.modelo, cantidad:r.cantidad, estado:r.estado, fob:r.fob, consignee:r.consignee||'', etd:r.etd||'', eta:r.eta||'', fecha:r.fecha, weekKey:r.weekKey, despacho:r.despacho||'', gof:r.gof||''});
+    g.items.push({producto:r.producto, modelo:r.modelo, cantidad:r.cantidad, estado:r.estado, fob:r.fob, consignee:r.consignee||'', cpr:r.cpr||'', etdOrig:r.etdOrig||'', etd:r.etd||'', eta:r.eta||'', fecha:r.fecha, weekKey:r.weekKey, despacho:r.despacho||'', gof:r.gof||''});
   });
   const groups = [...map.values()];
   groups.forEach(g=>{
@@ -1120,6 +1122,8 @@ function groupContainers(filtered){
 
 function fmtNum1(n){ return n.toLocaleString('es-AR',{minimumFractionDigits:0,maximumFractionDigits:1}); }
 
+// CPR: solo la fecha más reciente del contenedor (dd/mm/aaaa)
+function latestDate(arr){ let best=null, lbl='—'; arr.forEach(s=>{ const m=/^(\d{2})\/(\d{2})\/(\d{4})$/.exec(s||''); if(!m) return; const t=Date.UTC(+m[3],+m[2]-1,+m[1]); if(best===null||t>best){ best=t; lbl=s; } }); return lbl; }
 function uniqVals(arr){ const u=[...new Set(arr.filter(Boolean))]; return u.length ? u.join(' / ') : '—'; }
 function buildContainerBlock(key, g, highlightFn){
   const block = document.createElement('div'); block.className = 'cont-block';
@@ -1170,7 +1174,7 @@ function buildContainerBlock(key, g, highlightFn){
     });
   }
   // fechas generales del contenedor (si difieren entre ítems se listan todas)
-  [['ETD', uniqVals(g.items.map(it=>it.etd))], ['ETA', uniqVals(g.items.map(it=>it.eta))], ['Ingreso depósito', uniqVals(g.items.map(it=>it.fecha ? fmtDateFull(it.fecha) : ''))]].forEach(([lbl,val])=>{
+  [['CPR', latestDate(g.items.map(it=>it.cpr))], ['ETD', uniqVals(g.items.map(it=>it.etdOrig))], ['ATD', uniqVals(g.items.map(it=>it.etd))], ['ETA', uniqVals(g.items.map(it=>it.eta))], ['Ingreso depósito', uniqVals(g.items.map(it=>it.fecha ? fmtDateFull(it.fecha) : ''))]].forEach(([lbl,val])=>{
     const s = document.createElement('span'); s.className = 'cont-meta'; s.innerHTML = lbl+': <b></b>'; s.querySelector('b').textContent = val; s.querySelector('b').style.color = 'var(--text-primary)'; head.appendChild(s);
   });
   if(g.despachos && g.despachos.size){
