@@ -222,6 +222,8 @@
 
     footer.foot{padding:0 10px 24px;}
   }
+  th.sf-col{background:#fde8e8 !important;color:#b42318 !important;}
+  td.sf-alert{background:#fdecec;color:#b42318;font-weight:700;}
 </style>
 </head>
 <body>
@@ -307,7 +309,7 @@
 
 <script>
 const NEEDED_HEADERS = ["MARCA","PROVEEDOR","PRODUCTO","MODELO","CANTIDAD","FOB SUPPLIER","ESTADO"];
-const EXCLUDE_PRODUCT_TOKENS = ["CAJAS VACIAS","REPUESTOS","MUESTRAS"];
+const EXCLUDE_PRODUCT_TOKENS = ["MUESTRA","REPUESTO","SPARE PART","CAJA"];   // contiene, en producto o modelo
 const STATE_DEFS = [
   {key:"FISCAL", label:"Fiscal", tokens:["FISCAL"], color:"var(--s-fiscal)"},
   {key:"OFICIALIZADO", label:"Oficializado", tokens:["OFICIALIZADO"], color:"var(--s-oficializado)"},
@@ -442,7 +444,7 @@ function parseGvizTable(headerTable, dataTable, filename, opts){
     if(!st) continue;
     const producto = txt(get("PRODUCTO"), "(sin producto)");
     const productoUp = producto.toUpperCase();
-    if(EXCLUDE_PRODUCT_TOKENS.some(tok=>productoUp.includes(tok))) continue;
+    const modeloUpX = txt(get("MODELO"), "").toUpperCase(); if(EXCLUDE_PRODUCT_TOKENS.some(tok=>productoUp.includes(tok) || modeloUpX.includes(tok))) continue;
     pipelineCount++;
     const fecha = parseGvizDate(get(fechaCol));
     rows.push({
@@ -745,11 +747,13 @@ function monthUnits(filtered, weeks){
   const set = new Set(weeks);
   return filtered.reduce((s,r)=> s + (r.weekKey && set.has(r.weekKey) ? r.cantidad : 0), 0);
 }
+// Columna por fila: semana de ingreso; sin fecha -> 'Fiscal' (solo estado FISCAL) o 'Sin fecha ingreso' (resto = error a corregir)
+function bucketOf(r){ return r.weekKey || (r.estado==='FISCAL' ? '__FISCAL' : '__SF'); }
 function exportToExcel(filtered){
   const weekMap = new Map();
   filtered.forEach(r=>{ if(r.weekKey && !weekMap.has(r.weekKey)) weekMap.set(r.weekKey, {label:r.weekLabel, monthKey:r.monthKey, monthLabel:r.monthLabel}); });
   const weekKeys = [...weekMap.keys()].sort((a,b)=>a.localeCompare(b));
-  const hasFiscalCol = filtered.some(r=>!r.weekKey);
+  const hasFiscalCol = filtered.some(r=>bucketOf(r)==='__FISCAL'); const hasSFCol = filtered.some(r=>bucketOf(r)==='__SF');
   const monthGroups = [];
   let curMonth = null;
   weekKeys.forEach(wk=>{
@@ -760,30 +764,31 @@ function exportToExcel(filtered){
   const groupMap = new Map();
   filtered.forEach(r=>{
     const key = r.producto+'||'+r.modelo;
-    if(!groupMap.has(key)) groupMap.set(key, {producto:r.producto, modelo:r.modelo, weeks:{}, sinFecha:0, total:0});
+    if(!groupMap.has(key)) groupMap.set(key, {producto:r.producto, modelo:r.modelo, weeks:{}, sinFecha:0, sf:0, total:0});
     const g = groupMap.get(key);
     g.total += r.cantidad;
     if(r.weekKey) g.weeks[r.weekKey] = (g.weeks[r.weekKey]||0) + r.cantidad;
-    else g.sinFecha += r.cantidad;
+    else if(bucketOf(r)==='__FISCAL') g.sinFecha += r.cantidad; else g.sf += r.cantidad;
   });
   const groups = [...groupMap.values()].sort((a,b)=> a.producto.localeCompare(b.producto,'es') || a.modelo.localeCompare(b.modelo,'es'));
 
   let html = '<table border="1"><thead><tr><th>Producto</th><th>Modelo</th>';
-  if(hasFiscalCol) html += '<th>Fiscal</th>';
+  if(hasFiscalCol) html += '<th>Fiscal</th>'; if(hasSFCol) html += '<th>Sin fecha ingreso</th>';
   monthGroups.forEach(m=>{ html += '<th colspan="'+m.weeks.length+'">'+escHtml(m.monthLabel+' · '+fmtInt(monthUnits(filtered, m.weeks))+' u')+'</th>'; });
   html += '<th>Total</th></tr><tr><th></th><th></th>';
-  if(hasFiscalCol) html += '<th></th>';
+  if(hasFiscalCol) html += '<th></th>'; if(hasSFCol) html += '<th></th>';
   weekKeys.forEach(wk=>{ html += '<th>'+escHtml(weekMap.get(wk).label)+'</th>'; });
   html += '<th></th></tr></thead><tbody>';
   groups.forEach(g=>{
     html += '<tr><td>'+escHtml(g.producto)+'</td><td>'+escHtml(g.modelo)+'</td>';
-    if(hasFiscalCol) html += '<td>'+(g.sinFecha||'')+'</td>';
+    if(hasFiscalCol) html += '<td>'+(g.sinFecha||'')+'</td>'; if(hasSFCol) html += '<td>'+(g.sf||'')+'</td>';
     weekKeys.forEach(wk=>{ html += '<td>'+(g.weeks[wk]||'')+'</td>'; });
     html += '<td>'+g.total+'</td></tr>';
   });
   html += '<tr><td><b>TOTAL</b></td><td></td>';
-  if(hasFiscalCol){ let s=0; groups.forEach(g=>s+=g.sinFecha); html += '<td><b>'+s+'</b></td>'; }
   let grand = 0;
+  if(hasFiscalCol){ let s=0; groups.forEach(g=>s+=g.sinFecha); grand+=s; html += '<td><b>'+s+'</b></td>'; }
+  if(hasSFCol){ let s=0; groups.forEach(g=>s+=g.sf); grand+=s; html += '<td><b>'+s+'</b></td>'; }
   weekKeys.forEach(wk=>{ let s=0; groups.forEach(g=>s+=(g.weeks[wk]||0)); grand+=s; html += '<td><b>'+s+'</b></td>'; });
   html += '<td><b>'+grand+'</b></td></tr>';
   html += '</tbody></table>';
@@ -805,7 +810,7 @@ function renderTable(filtered){
   const weekMap = new Map();
   filtered.forEach(r=>{ if(r.weekKey && !weekMap.has(r.weekKey)) weekMap.set(r.weekKey, {label:r.weekLabel, monthKey:r.monthKey, monthLabel:r.monthLabel}); });
   const weekKeys = [...weekMap.keys()].sort((a,b)=>a.localeCompare(b));
-  const hasFiscalCol = filtered.some(r=>!r.weekKey);
+  const hasFiscalCol = filtered.some(r=>bucketOf(r)==='__FISCAL'); const hasSFCol = filtered.some(r=>bucketOf(r)==='__SF');
 
   const monthGroups = [];
   let curMonth = null;
@@ -825,6 +830,7 @@ function renderTable(filtered){
   monthRow.appendChild(prodTh); monthRow.appendChild(modTh);
   let fiscalTh, totalThTop;
   if(hasFiscalCol){ fiscalTh = document.createElement('th'); fiscalTh.rowSpan=2; fiscalTh.textContent='Fiscal'; monthRow.appendChild(fiscalTh); }
+  if(hasSFCol){ const th = document.createElement('th'); th.rowSpan=2; th.className='sf-col'; th.textContent='Sin fecha ingreso'; th.title='Mercadería sin fecha de ingreso a depósito: revisar y corregir en el Sheet'; monthRow.appendChild(th); }
   monthGroups.forEach(g=>{
     const th = document.createElement('th'); th.colSpan = g.weeks.length; th.textContent = (g.monthLabel || '—')+' · '+fmtInt(monthUnits(filtered, g.weeks))+' u';
     monthRow.appendChild(th);
@@ -851,7 +857,7 @@ function renderTable(filtered){
   const groupMap = new Map();
   filtered.forEach(r=>{
     const key = r.producto+'||'+r.modelo;
-    if(!groupMap.has(key)) groupMap.set(key, {producto:r.producto, modelo:r.modelo, weeks:{}, weekEstados:{}, weekChangeKeys:{}, sinFecha:0, sinFechaEstados:new Set(), total:0});
+    if(!groupMap.has(key)) groupMap.set(key, {producto:r.producto, modelo:r.modelo, weeks:{}, weekEstados:{}, weekChangeKeys:{}, sinFecha:0, sinFechaEstados:new Set(), sf:0, sfEstados:new Set(), total:0});
     const g = groupMap.get(key);
     g.total += r.cantidad;
     if(r.weekKey){
@@ -864,6 +870,7 @@ function renderTable(filtered){
         g.weekChangeKeys[r.weekKey].add(dck.key);
       }
     } else {
+      if(bucketOf(r)==='__SF'){ g.sf += r.cantidad; g.sfEstados.add(r.estado); return; }
       g.sinFecha += r.cantidad;
       g.sinFechaEstados.add(r.estado);
     }
@@ -884,8 +891,14 @@ function renderTable(filtered){
       if(g.sinFecha){
         td.appendChild(cellContent(g.sinFecha, g.sinFechaEstados));
         td.className = 'cant-clickable';
-        td.onclick = ()=>openContainerModal(g.producto, g.modelo, null, filtered);
+        td.onclick = ()=>openContainerModal(g.producto, g.modelo, '__FISCAL', filtered);
       }
+      else { td.textContent = '—'; td.className='cant0'; }
+      tr.appendChild(td);
+    }
+    if(hasSFCol){
+      const td = document.createElement('td');
+      if(g.sf){ td.appendChild(cellContent(g.sf, g.sfEstados)); td.className = 'cant-clickable sf-alert'; td.title='Sin fecha de ingreso a depósito'; td.onclick = ()=>openContainerModal(g.producto, g.modelo, '__SF', filtered); }
       else { td.textContent = '—'; td.className='cant0'; }
       tr.appendChild(td);
     }
@@ -906,7 +919,7 @@ function renderTable(filtered){
   });
   if(!groups.length){
     const tr = document.createElement('tr');
-    const td = document.createElement('td'); td.colSpan = 3 + weekKeys.length + (hasFiscalCol?1:0);
+    const td = document.createElement('td'); td.colSpan = 3 + weekKeys.length + (hasFiscalCol?1:0) + (hasSFCol?1:0);
     td.style.textAlign='center'; td.style.color='var(--muted)'; td.style.padding='20px';
     td.textContent = 'No hay ingresos que coincidan con los filtros seleccionados.';
     tr.appendChild(td); tbody.appendChild(tr);
@@ -923,6 +936,12 @@ function renderTable(filtered){
     let sum=0; groups.forEach(g=>sum+=g.sinFecha);
     grandTotal += sum;
     const td = document.createElement('td'); td.textContent = sum? fmtInt(sum): '—';
+    trf.appendChild(td);
+  }
+  if(hasSFCol){
+    let sum=0; groups.forEach(g=>sum+=g.sf);
+    grandTotal += sum;
+    const td = document.createElement('td'); td.textContent = sum? fmtInt(sum): '—'; if(sum) td.className='sf-alert';
     trf.appendChild(td);
   }
   weekKeys.forEach(wk=>{
@@ -1239,7 +1258,7 @@ function buildContainerBlock(key, g, highlightFn){
 }
 
 function openContainerModal(producto, modelo, weekKey, filtered){
-  const cellRows = filtered.filter(r=>r.producto===producto && r.modelo===modelo && (r.weekKey||null)===weekKey);
+  const cellRows = filtered.filter(r=>r.producto===producto && r.modelo===modelo && bucketOf(r)===weekKey);
   const keyed = cellRows.map(r=>({row:r, gk:getContainerGroupKey(r)}));
   const withoutGroup = keyed.filter(x=>!x.gk).map(x=>x.row);
   const keys = [...new Set(keyed.filter(x=>x.gk).map(x=>x.gk.key))];
@@ -1263,7 +1282,7 @@ function openContainerModal(producto, modelo, weekKey, filtered){
   keys.forEach(key=>{
     const g = allGroups.find(x=>x.key===key);
     if(!g) return;
-    const block = buildContainerBlock(key, g, it=>it.producto===producto && it.modelo===modelo && (it.weekKey||null)===weekKey && (!cc || !cc.consignee || it.consignee===cc.consignee));
+    const block = buildContainerBlock(key, g, it=>it.producto===producto && it.modelo===modelo && bucketOf(it)===weekKey && (!cc || !cc.consignee || it.consignee===cc.consignee));
     body.appendChild(block);
   });
 
